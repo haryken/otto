@@ -123,8 +123,10 @@ constexpr const char* kXiaozhiPrompt =
     "CẤM status/show/heard/next/start. card tối đa 1 lần lúc học ngay. Gọi tool lặp = lỗi 400 tool_call_id.\n"
     "Cue robot:\n"
     "- học ngay / thẻ mới: đọc speech[]/teacher, mời bạn nói, DỪNG. Ảnh đã hiện.\n"
+    "- khen rồi thẻ mới / nói khen: firmware ĐÃ cho qua. Khen ngắn. CẤM 'nói lại'/'chưa đúng'. "
+    "LIỀN speech[]/teacher thẻ mới (ảnh đã đổi). MỘT HƠI. DỪNG.\n"
     "- hãy khơi gợi: nhắc từ đang học. hết bài: CHỈ nói say.\n"
-    "Khi BẠN nghe bé nói: đúng/gần đúng thì khen ngắn. Sai: CHƯA phải, đọc mẫu từ đang hiện 2 lần, "
+    "Khi BẠN nghe bé nói mà CHƯA có cue khen: đúng/gần thì khen. Sai: CHƯA phải, đọc mẫu 2 lần, "
     "mời nói lại, DỪNG. CẤM khen đúng khi sai. CẤM card/show/heard/next. "
     "CẤM bịa 'phát âm chuẩn'.\n"
     "CẤM nói giao tiếp hằng ngày / chưa mở bài / Mình chuyển sang học nhé.\n"
@@ -141,7 +143,9 @@ constexpr const char* kXiaozhiPromptEn =
     "When on=true only SPEAK. Robot already loaded JSON and the image. "
     "Do NOT call heard/next/status/show/start. card at most ONCE on học ngay.\n"
     "học ngay / thẻ mới: say speech[]/teacher, then wait.\n"
-    "When you HEAR the child speak (same as daily chat): short praise or nudge. No tools.\n"
+    "khen rồi thẻ mới / nói khen: firmware already passed. Short praise. Do NOT say 'nói lại'. "
+    "Then speech[]/teacher of the NEW card in one breath.\n"
+    "When you HEAR the child and there is no praise cue: short praise or nudge. No tools.\n"
     "hãy khơi gợi: nudge the current word. hết bài: say field say only.\n"
     "Do not claim perfect pronunciation.\n"
     "When on=false: chat normally.";
@@ -171,7 +175,8 @@ constexpr const char* kXiaozhiDailyPrompt =
     "B) on=true hoặc nghe 'học ngay' — ĐANG HỌC.\n"
     "Robot Self-Control đã kéo JSON + ảnh. CẤM heard/next/show/status/start.\n"
     "học ngay / thẻ mới: card MỘT LẦN nếu cần, đọc teacher, chờ bạn nói.\n"
-    "Nghe bé nói: đúng thì khen. Sai: đọc mẫu từ đang hiện, mời nói lại. CẤM tool/card.\n"
+    "khen rồi thẻ mới / nói khen: firmware ĐÃ cho qua. Khen ngắn. CẤM nói lại. LIỀN thẻ mới.\n"
+    "Nghe bé nói mà chưa có cue khen: đúng thì khen. Sai: đọc mẫu, mời nói lại. CẤM tool/card.\n"
     "hết bài: CHỈ nói say. Không tuyên bố phát âm hoàn hảo.\n"
     "CẤM đọc đáp án khi hide_answer=true.\n"
     "Học lại: start index=0 cùng unit. Học tiếp: firmware tự tải bài Emun kế. "
@@ -243,7 +248,7 @@ bool IsLessonFiller(const std::string& text) {
     return ContainsWord(text, "cảm ơn") || ContainsWord(text, "thanks") ||
            ContainsWord(text, "thank you") || ContainsWord(text, "okay") ||
            ContainsWord(text, "ok") || ContainsWord(text, "oke") ||
-           ContainsWord(text, "ừ") || ContainsWord(text, "rồi") ||
+           ContainsWord(text, "ừ") ||
            ContainsWord(text, "yeah") || ContainsWord(text, "không có chi");
 }
 
@@ -689,7 +694,7 @@ void SpeakLesson::LoadNvs() {
     }
     Settings s(SPEAK_NVS, false);
     on_ = s.GetBool("on", false);
-    const std::string stored = TrimSlash(s.GetString("base", kDefaultLan));
+    const std::string stored = TrimSlash(s.GetString("base", ""));
     cloud_ = TrimSlash(s.GetString("cld", kDefaultCloud));
     if (cloud_.empty()) {
         cloud_ = kDefaultCloud;
@@ -749,12 +754,17 @@ void SpeakLesson::LoadNvs() {
         }
         nvs_close(nvs);
     }
-    if (LooksHttps(stored)) {
+    if (stored.empty()) {
+        // First flash / empty URL: always https://emun.pages.dev
+        cloud_ = kDefaultCloud;
+        base_ = kDefaultLan;
+        src_ = 2;
+    } else if (LooksHttps(stored)) {
         cloud_ = stored;
         base_ = kDefaultLan;
         src_ = (src_saved <= 2) ? src_saved : 2;
     } else {
-        base_ = stored.empty() ? kDefaultLan : stored;
+        base_ = stored;
         src_ = (src_saved <= 2) ? src_saved : 0;
     }
     SpeakProgress::Get();
@@ -993,9 +1003,14 @@ std::string SpeakLesson::XiaozhiSkipToolJson() const {
     if (!self.on_ || self.done_ask_) {
         return "";
     }
-    return "{\"on\":true,\"phase\":\"card\",\"skip\":true,\"rule\":\"Đang học. "
-           "Firmware tự hiện ảnh và chấm STT. CẤM status/card/show/heard/next/start. "
-           "Chỉ nói. Gọi tool lặp = lỗi 400.\"}";
+    const std::string en = CurrentTeachEn();
+    char buf[512];
+    snprintf(buf, sizeof(buf),
+             "{\"on\":true,\"phase\":\"card\",\"skip\":true,\"expect\":\"%s\","
+             "\"rule\":\"ĐANG học thẻ %s. CẤM start/status/card/show/heard/next. "
+             "Nói teacher của %s. CẤM bịa thẻ khác. DỪNG.\"}",
+             en.c_str(), en.c_str(), en.c_str());
+    return buf;
 }
 
 std::string SpeakLesson::XiaozhiTeachStatus() {
@@ -1678,7 +1693,7 @@ void SpeakLesson::SetBaseUrl(const std::string& url) {
     LoadNvs();
     std::string u = TrimSlash(url);
     if (u.empty()) {
-        return;
+        u = kDefaultCloud;
     }
     // One link only: http:// stays HTTP, https:// stays HTTPS. No other-host fallback.
     base_ = u;
@@ -2108,14 +2123,24 @@ std::string SpeakLesson::Start(const std::string& level, const std::string& unit
         dai_ = NormalizeTeachBackend(backend);
     }
     InheritDailyAiIfNeeded();
-    if (InLiveVoiceSession() && on_ && !done_ask_ && dai_ == "xiaozhi" && !force_reconnect) {
-        ESP_LOGI(TAG, "Start ignored: already teaching Xiaozhi");
-        return XiaozhiSkipToolJson();
+    if (on_ && !done_ask_ && style_new_ && new_slot_ == 0 && index < 0) {
+        const bool same_level = level.empty() || level == level_;
+        const bool same_unit = unit.empty() || unit == unit_;
+        const bool same_act = activity.empty() || activity == activity_id_;
+        if (same_level && same_unit && same_act) {
+            ESP_LOGI(TAG, "Start ignored: already teaching %s/%s #%d",
+                     level_.c_str(), unit_.c_str(), index_);
+            if (UsesXiaozhiTeach()) {
+                return XiaozhiSkipToolJson();
+            }
+            return CurrentCardJson();
+        }
     }
     std::string ready = IdentityReadyError();
     if (!ready.empty()) {
         return std::string("{\"success\":false,\"error\":\"") + ready + "\"}";
     }
+    const std::string prev_unit = unit_;
     if (!level.empty()) {
         level_ = level;
         for (char& c : level_) {
@@ -2123,7 +2148,12 @@ std::string SpeakLesson::Start(const std::string& level, const std::string& unit
         }
     }
     if (!unit.empty()) {
-        unit_ = unit;
+        // MCP default unit=u01 + index=-1 means "học tiếng Anh", not "về unit 1".
+        const bool voice_resume = (index < 0 && activity.empty() && unit == "u01" &&
+                                   !prev_unit.empty() && prev_unit != "u01");
+        if (!voice_resume) {
+            unit_ = unit;
+        }
     }
     if (!activity.empty()) {
         activity_id_ = activity;
@@ -2189,21 +2219,31 @@ std::string SpeakLesson::Start(const std::string& level, const std::string& unit
                 activity_locked_ = true;
                 return "{\"success\":false,\"error\":\"Chua xong bai bat buoc de mo kiem tra cuoi.\",\"locked\":true}";
             }
-            SpeakProgress::Get().MarkOpened(unit_, CurrentActIndex(), 0);
         }
         briefing_ = BuildBriefing();
         briefing_pending_ = !briefing_.empty();
         int total_pre = LessonTotal();
         if (index >= 0) {
             index_ = index;
-        } else if (done_ask_ || (!on_ && total_pre > 0 && index_ >= total_pre)) {
+        } else if (done_ask_) {
             index_ = 0;
+        } else if (unit_ != prev_unit) {
+            const uint8_t b = SpeakProgress::Get().ByteFor(unit_, CurrentActIndex());
+            if (SpeakProgress::StatusOf(b) == SpeakProgress::kInProgress) {
+                index_ = SpeakProgress::ItemOf(b);
+            } else {
+                index_ = 0;
+            }
         }
         if (index_ < 0) {
             index_ = 0;
         }
         if (total_pre > 0 && index_ > total_pre) {
             index_ = total_pre;
+        }
+        if (!activity_id_.empty()) {
+            SpeakProgress::Get().MarkOpened(unit_, CurrentActIndex(),
+                                           static_cast<uint8_t>(index_));
         }
         // JSON only under the overlay. JPEG + reconnect together was watchdog-rebooting
         // after "Đang tải khóa học" finished (voice start and UI start).
@@ -3021,6 +3061,12 @@ void SpeakLesson::OnTtsText(const std::string& text) {
         xz_got_card_ = true;
         return;
     }
+    if (xz_wrong_word_) {
+        return;
+    }
+    if (just_auto_advanced_ && !card_intro_heard_) {
+        return;
+    }
     std::vector<std::string> others = playlist_;
     if (others.empty() && !cached_json_.empty()) {
         cJSON* root = cJSON_Parse(cached_json_.c_str());
@@ -3046,14 +3092,14 @@ void SpeakLesson::OnTtsText(const std::string& text) {
         if (!ContainsWord(text, id)) {
             continue;
         }
-        ESP_LOGW(TAG, "Xiaozhi said '%s' but card is '%s' — abort", id.c_str(), expect.c_str());
+        ESP_LOGW(TAG, "Xiaozhi said '%s' but card is '%s' — cue once", id.c_str(), expect.c_str());
         xz_wrong_word_ = true;
         xz_kick_teacher_ = false;
         xz_got_card_ = false;
         skip_turn_done_ = true;
         skip_turn_done_us_ = esp_timer_get_time();
         Application::GetInstance().AbortSpeaking(kAbortReasonNone);
-        Application::GetInstance().SendDirectCue("học ngay");
+        Application::GetInstance().SendDirectCue("thẻ mới");
         return;
     }
 }
@@ -3113,6 +3159,10 @@ void SpeakLesson::OnSttText(const std::string& text) {
         HandleDoneChoice(text);
         return;
     }
+    if (IsFirmwareCue(text)) {
+        ESP_LOGI(TAG, "STT ignored: firmware cue (%s)", text.c_str());
+        return;
+    }
     if (IsLessonFiller(text) || IsSttYoutubeGhost(text)) {
         const std::string en = CurrentTeachEn();
         const std::string fen = FoldEnglish(en);
@@ -3123,10 +3173,6 @@ void SpeakLesson::OnSttText(const std::string& text) {
             ESP_LOGI(TAG, "STT ignored: filler/ghost (%s)", text.c_str());
             return;
         }
-    }
-    if (IsFirmwareCue(text)) {
-        ESP_LOGI(TAG, "STT ignored: firmware cue (%s)", text.c_str());
-        return;
     }
     if (IsFlip() && flip_phase_ != 3) {
         return;
@@ -3182,10 +3228,21 @@ void SpeakLesson::KickXiaozhiAfterGrade(bool go_next) {
     last_xz_status_us_ = 0;
     xz_hold_tools_ = true;
     if (go_next && !just_auto_advanced_) {
-        ESP_LOGI(TAG, "Xiaozhi kick: praise from hearing, next card after that turn");
+        // Praise on the current card first. JPEG + abort here ate the praise TTS.
         just_auto_advanced_ = true;
         card_intro_heard_ = false;
-        pending_show_ = true;
+        intro_recue_ = 0;
+        pending_show_ = false;
+        const bool cut_retry = (last_verdict_ == "near" || last_verdict_ == "pass_on");
+        if (cut_retry) {
+            ESP_LOGI(TAG, "Xiaozhi kick: pass_on/near, cue nói khen then next after TTS");
+            skip_turn_done_ = true;
+            skip_turn_done_us_ = esp_timer_get_time();
+            Application::GetInstance().AbortSpeaking(kAbortReasonNone);
+            Application::GetInstance().SendDirectCue("nói khen");
+        } else {
+            ESP_LOGI(TAG, "Xiaozhi kick: exact, praise from hearing, next after TTS");
+        }
         return;
     }
     if (!go_next) {

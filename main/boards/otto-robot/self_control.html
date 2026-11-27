@@ -329,15 +329,19 @@
             font-family: "Nunito", "Segoe UI Rounded", "Segoe UI", sans-serif;
             background: #f3f5f8;
         }
-        body.english-new.app-mode .english-switch {
-            position: sticky; top: 0; height: 0; overflow: visible; z-index: 55;
-            margin: 0 auto; padding: 0 76px 0 0; max-width: 430px; justify-content: flex-end;
-            background: transparent; box-shadow: none; pointer-events: none;
+        /* New app: hide floating CŨ/MỚI — toggle lives in .app-top-tools so it won't cover 🎮 */
+        body.english-new.app-mode .english-switch { display: none !important; }
+        .app-style-toggle {
+            width: 44px; height: 44px; border: none; border-radius: 50%;
+            background: conic-gradient(#3498db, #1aa7a1, #6d5efc, #3498db);
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1); cursor: pointer; padding: 3px; flex-shrink: 0;
         }
-        body.english-new.app-mode .mode-spin { pointer-events: auto; transform: translateY(10px); }
-        body.english-new.app-mode .style-now,
-        body.english-new.app-mode .style-tabs { display: none; }
-        body.english-new.app-mode .mode-spin { width: 36px; height: 36px; }
+        .app-style-toggle span {
+            display: flex; align-items: center; justify-content: center; width: 100%; height: 100%;
+            border-radius: 50%; background: #e8fff8; color: #0a7; font-weight: 800; font-size: 0.62em;
+        }
+        .app-style-toggle.is-old span { background: #fff; color: #1f6fa8; }
+        body.english-old .app-style-toggle { display: none; }
         #app_parent { max-width: 430px; margin: 0 auto; min-height: 100vh; overflow-x: hidden; }
         .app-top { padding: 10px 20px 4px; display: flex; justify-content: space-between; align-items: center; }
         .hi-row { display: flex; align-items: center; gap: 12px; }
@@ -662,7 +666,11 @@
                     <div class="hi-ava">🧒</div>
                     <div class="app-hi"><small>Xin chào</small><span id="app_hello_name">bạn nhỏ</span><div class="hi-meta" id="app_hello_age"></div></div>
                 </div>
-                <button type="button" class="app-gear" onclick="switchApp('tools')" title="Cài đặt robot">⚙️</button>
+                <div class="app-top-tools">
+                    <button type="button" class="app-style-toggle" id="app_style_toggle" onclick="toggleEnglishStyle()" title="Đổi tiếng Anh cũ / mới"><span id="app_style_toggle_label">MỚI</span></button>
+                    <button type="button" class="app-gear" onclick="switchApp('control')" title="Điều khiển robot">🎮</button>
+                    <button type="button" class="app-gear" onclick="switchApp('tools')" title="Cài đặt robot">⚙️</button>
+                </div>
             </div>
             <div class="app-banner ok">
                 <button type="button" class="banner-setup" onclick="switchApp('setup')">Cài đặt ⚙</button>
@@ -676,6 +684,11 @@
                 </div>
                 <img class="emun-ico" src="/trim_guide.png" alt="Emun" width="40" height="40">
             </div>
+            <button type="button" class="menu-row" onclick="switchApp('control')" style="margin:0 16px 12px;width:calc(100% - 32px)">
+                <span class="menu-ico" style="background:#e8f7ff">🎮</span>
+                <span><b>Điều khiển robot</b><small>Đi, nhảy, nhạc YouTube</small></span>
+                <span class="chev">›</span>
+            </button>
             <button type="button" class="now-learn home-learn" onclick="goLearnEnglish()">
                 <div>
                     <small id="home_level">CON ĐANG HỌC · A1</small>
@@ -776,6 +789,7 @@
             <button type="button" class="menu-row" onclick="startSpeak()"><span class="menu-ico" style="background:#fff4d6">🎭</span><span><b>Nhập vai tình huống</b><small>Học thẻ + hỏi đáp trên robot</small></span><span class="chev">›</span></button>
             <button type="button" class="menu-row" onclick="openQuiz()"><span class="menu-ico" style="background:#e8f0ff">🏆</span><span><b>Thử thách đố vui</b><small>Nhìn hình, đoán từ</small></span><span class="chev">›</span></button>
             <div class="grp">Giải trí</div>
+            <button type="button" class="menu-row" onclick="switchApp('control')"><span class="menu-ico" style="background:#e8f7ff">🎮</span><span><b>Điều khiển robot</b><small>Đi, nhảy, dừng, khám phá</small></span><span class="chev">›</span></button>
             <button type="button" class="menu-row" onclick="switchApp('control')"><span class="menu-ico" style="background:#ffe8f2">🎵</span><span><b>Nhạc YouTube</b><small>Gõ tên bài, phát loa robot</small></span><span class="chev">›</span></button>
             <button type="button" class="menu-row" onclick="openLesson(0)"><span class="menu-ico" style="background:#e7fbf7">📖</span><span><b>Truyện thẻ</b><small>Lật thẻ bài trên điện thoại</small></span><span class="chev">›</span></button>
         </div>
@@ -1100,6 +1114,7 @@
             <button type="button" class="active" id="nav_home" onclick="switchApp('home')"><span>🏠</span>Trang chủ</button>
             <button type="button" id="nav_path" onclick="switchApp('path')"><span>🎒</span>Lộ trình</button>
             <button type="button" id="nav_buddy" onclick="switchApp('buddy')"><span>🧸</span>Buddy</button>
+            <button type="button" id="nav_control" onclick="switchApp('control')"><span>🎮</span>Điều khiển</button>
             <button type="button" id="nav_ai" onclick="switchApp('ai')"><span>✨</span>Cá nhân</button>
             <button type="button" id="nav_help" onclick="switchApp('help')"><span>⏰</span>Bổ trợ</button>
             <button type="button" id="nav_rank" onclick="switchApp('rank')"><span>📊</span>Xếp hạng</button>
@@ -3654,16 +3669,15 @@
         }
         function courseHosts() {
             const u = courseUrl();
-            return u ? [u] : [];
+            // Never fall back to robot :8080 — that server has no /course/*.json.
+            return [u || 'https://emun.pages.dev'];
         }
         function courseHost() {
-            const hosts = courseHosts();
-            return hosts.length ? hosts[0] : '';
+            return courseHosts()[0];
         }
         async function fetchCourse(path) {
             const p = String(path || '').replace(/^\//, '');
-            const urls = courseHosts().map(function (h) { return h + '/' + p; });
-            urls.push('/' + p);
+            const urls = courseHosts().map(function (h) { return h.replace(/\/$/, '') + '/' + p; });
             for (let i = 0; i < urls.length; i++) {
                 try {
                     const res = await fetch(urls[i], { cache: 'no-store' });
@@ -4645,12 +4659,16 @@
             } else if (raw) {
                 hint.textContent = 'Thêm http:// hoặc https:// ở đầu link.';
             } else {
-                hint.textContent = 'Một link. Bắt đầu bằng http:// thì robot kéo HTTP. https:// thì HTTPS. Không dự phòng link kia.';
+                hint.textContent = 'Để trống thì mặc định https://emun.pages.dev';
             }
         }
         async function saveSpeakBase() {
-            const base = ((document.getElementById('speak_base') || {}).value || '').trim().replace(/\/$/, '');
-            if (!base) { showToast('Nhập một địa chỉ http:// hoặc https://'); return; }
+            let base = ((document.getElementById('speak_base') || {}).value || '').trim().replace(/\/$/, '');
+            if (!base) {
+                base = 'https://emun.pages.dev';
+                const el = document.getElementById('speak_base');
+                if (el) el.value = base;
+            }
             if (!/^https?:\/\//i.test(base)) { showToast('Link phải bắt đầu bằng http:// hoặc https://'); return; }
             try {
                 await postSpeak({ action: 'base', base: base });
@@ -4841,6 +4859,10 @@
             if (spin) spin.classList.toggle('is-new', isNew);
             const disc = document.getElementById('mode_spin_disc');
             if (disc) disc.textContent = isNew ? 'MỚI' : 'CŨ';
+            const appToggle = document.getElementById('app_style_toggle');
+            if (appToggle) appToggle.classList.toggle('is-old', !isNew);
+            const appLabel = document.getElementById('app_style_toggle_label');
+            if (appLabel) appLabel.textContent = isNew ? 'MỚI' : 'CŨ';
             const title = document.getElementById('robot_title');
             if (title) title.textContent = isNew ? 'Cài đặt robot · tiếng Anh mới' : 'Tiếng Anh cũ · World Edu';
             const now = document.getElementById('style_now');

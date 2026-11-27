@@ -989,19 +989,21 @@ void Application::HandleWakeWordDetectedEvent() {
     ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
 
     if (state == kDeviceStateIdle) {
-        audio_service_.EncodeWakeWord();
-        auto wake_word = audio_service_.GetLastWakeWord();
+        // Ack first: tút + wake WiFi out of modem-sleep. Encode used to run while
+        // WiFi was still LOW_POWER, so MQTT hello waited ~0.5–1s before any sound.
+        suppress_listening_chime_ = true;
+        Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
+        audio_service_.PlayNotificationSound(Lang::Sounds::OGG_POPUP);
 
         if (!protocol_->IsAudioChannelOpened()) {
             SetDeviceState(kDeviceStateConnecting);
-            // Schedule to let the state change be processed first (UI update),
-            // then continue with OpenAudioChannel which may block for ~1 second
             Schedule([this, wake_word]() {
+                audio_service_.EncodeWakeWord();
                 ContinueWakeWordInvoke(wake_word);
             });
             return;
         }
-        // Channel already opened, continue directly
+        audio_service_.EncodeWakeWord();
         ContinueWakeWordInvoke(wake_word);
     } else if (state == kDeviceStateSpeaking || state == kDeviceStateListening) {
         if (state == kDeviceStateSpeaking) {

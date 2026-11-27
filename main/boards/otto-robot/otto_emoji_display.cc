@@ -441,15 +441,20 @@ void OttoEmojiDisplay::ShowCourseLoading(const char* text) {
         }
 
         PaintCourseLoadingDots();
-        if (preview_image_ != nullptr) {
-            lv_obj_add_flag(preview_image_, LV_OBJ_FLAG_HIDDEN);
-        }
-        if (gif_controller_) {
-            gif_controller_->Stop();
-        }
-        if (emoji_box_ != nullptr) {
-            lv_obj_remove_flag(emoji_box_, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_move_foreground(emoji_box_);
+        if (preview_image_cached_ != nullptr && preview_image_ != nullptr) {
+            lv_obj_remove_flag(preview_image_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(preview_image_);
+        } else {
+            if (preview_image_ != nullptr) {
+                lv_obj_add_flag(preview_image_, LV_OBJ_FLAG_HIDDEN);
+            }
+            if (gif_controller_) {
+                gif_controller_->Stop();
+            }
+            if (emoji_box_ != nullptr) {
+                lv_obj_remove_flag(emoji_box_, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_move_foreground(emoji_box_);
+            }
         }
         lv_obj_remove_flag(load_overlay_, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_foreground(load_overlay_);

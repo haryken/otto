@@ -1575,7 +1575,7 @@ esp_err_t WebSocketControlServer::api_speak_post_handler(httpd_req_t *req) {
         const std::string cloud = str("cloud", "");
         const std::string source = str("source", "");
         const std::string base = str("base", "");
-        if (!base.empty()) {
+        if (!base.empty() || (lan.empty() && cloud.empty() && source.empty())) {
             lesson.SetBaseUrl(base);
         } else if (!lan.empty() || !cloud.empty() || !source.empty()) {
             lesson.SetCourseSources(lan, cloud, source);

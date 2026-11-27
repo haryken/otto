@@ -216,7 +216,7 @@ private:
     uint8_t new_slot_ = 1;  // 0=teach, 1=daily (default), 2=custom
     std::string base_ = "http://192.168.100.161:8765";
     std::string cloud_ = "https://emun.pages.dev";
-    uint8_t src_ = 0;  // 0=auto (LAN then Pages), 1=LAN first, 2=Pages first
+    uint8_t src_ = 2;  // 0=auto, 1=LAN, 2=Pages. First flash uses Pages.
     std::string live_;  // last host that returned JSON/JPEG (RAM)
     std::string level_ = "a1";
     std::string unit_ = "u01";
