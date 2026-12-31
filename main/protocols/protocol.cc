@@ -2,6 +2,8 @@
 
 #include <esp_log.h>
 
+#include <string>
+
 #define TAG "Protocol"
 
 void Protocol::OnIncomingJson(std::function<void(const cJSON* root)> callback) {
@@ -48,9 +50,74 @@ void Protocol::SendAbortSpeaking(AbortReason reason) {
     SendText(message);
 }
 
+namespace {
+int DetectWordCount(const std::string& text) {
+    int words = 0;
+    bool in_word = false;
+    for (unsigned char c : text) {
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            in_word = false;
+        } else if (!in_word) {
+            in_word = true;
+            ++words;
+        }
+    }
+    return words;
+}
+
+std::string FirstDetectWords(const std::string& text, int keep) {
+    std::string out;
+    int words = 0;
+    bool in_word = false;
+    for (unsigned char c : text) {
+        const bool space = c == ' ' || c == '\t' || c == '\n' || c == '\r';
+        if (space) {
+            if (in_word) {
+                in_word = false;
+                if (words >= keep) {
+                    break;
+                }
+                out.push_back(' ');
+            }
+            continue;
+        }
+        if (!in_word) {
+            in_word = true;
+            ++words;
+        }
+        out.push_back(static_cast<char>(c));
+    }
+    while (!out.empty() && out.back() == ' ') {
+        out.pop_back();
+    }
+    return out;
+}
+
+// Xiaozhi listen/detect accepts at most 3 words, e.g. "phát hết nhạc".
+std::string ClampXiaozhiDetect(const std::string& text) {
+    if (text == "bắt đầu học ngay") {
+        return "học ngay";
+    }
+    if (text == "nhắc học viên nói") {
+        return "hãy khơi gợi";
+    }
+    if (text == "khen rồi thẻ mới") {
+        return "nói khen";
+    }
+    if (DetectWordCount(text) <= 3) {
+        return text;
+    }
+    const std::string clipped = FirstDetectWords(text, 3);
+    ESP_LOGW(TAG, "Xiaozhi detect >3 words, clip \"%s\" -> \"%s\"", text.c_str(), clipped.c_str());
+    return clipped.empty() ? "xin chào" : clipped;
+}
+}  // namespace
+
 void Protocol::SendWakeWordDetected(const std::string& wake_word) {
+    const std::string detect = ClampXiaozhiDetect(wake_word);
+    ESP_LOGI(TAG, "listen/detect text: \"%s\"", detect.c_str());
     std::string json = "{\"session_id\":\"" + session_id_ + 
-                      "\",\"type\":\"listen\",\"state\":\"detect\",\"text\":\"" + wake_word + "\"}";
+                      "\",\"type\":\"listen\",\"state\":\"detect\",\"text\":\"" + detect + "\"}";
     SendText(json);
 }
 

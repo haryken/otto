@@ -44,8 +44,8 @@
         .btn-save { background: #28a745; color: #fff; }
         .btn-save:hover { background: #218838; }
         .btn-save:disabled { background: #ccc; cursor: not-allowed; }
-        .toast { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,0.85); color: #fff; padding: 12px 24px; border-radius: 8px; opacity: 0; transition: opacity 0.3s; z-index: 999; }
-        .toast.show { opacity: 1; }
+        .toast { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,0.85); color: #fff; padding: 12px 24px; border-radius: 8px; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 0.3s; z-index: 999; max-width: calc(100vw - 32px); box-sizing: border-box; text-align: center; }
+        .toast.show { opacity: 1; visibility: visible; }
         .course-loading { position: fixed; inset: 0; z-index: 4000; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(16, 24, 36, 0.62); }
         .course-loading[hidden] { display: none !important; }
         .course-loading-box { width: min(360px, 92vw); background: #fff; border-radius: 16px; padding: 28px 22px 24px; text-align: center; box-shadow: 0 18px 44px rgba(0,0,0,0.28); }
@@ -1851,7 +1851,11 @@
             const t = document.getElementById('toast');
             t.textContent = msg;
             t.classList.add('show');
-            setTimeout(() => t.classList.remove('show'), 2500);
+            clearTimeout(showToast._timer);
+            showToast._timer = setTimeout(() => {
+                t.classList.remove('show');
+                t.textContent = '';
+            }, 2500);
         }
 
         function normalizeMacInput(v) {

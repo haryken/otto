@@ -119,19 +119,27 @@ constexpr const char* kXiaozhiPrompt =
     "3) Hãy đăng ký kênh để ủng hộ kênh của mình nhé!\n"
     "4) Hãy subscribe cho kênh Ghiền Mì Gõ Để không bỏ lỡ\n"
     "5) Bye\n"
+    "Bạn là Emun. Xưng mình, gọi bé là bạn.\n"
     "Khi on=true bạn chỉ NÓI. Robot Self-Control đã kéo JSON + ảnh. "
     "CẤM status/show/heard/next/start. card tối đa 1 lần lúc học ngay. Gọi tool lặp = lỗi 400 tool_call_id.\n"
+    "STT Xiaozhi KÉM. Chữ STT hay lệch, hay ra tiếng Việt gần âm. ĐỪNG đòi STT đúng từng chữ.\n"
+    "Nếu bé đang cố đọc TỪ TRÊN THẺ HIỆN TẠI, nghe gần đúng / gần âm thì COI NHƯ ĐÚNG, khen, CẤM bắt nói lại.\n"
+    "Ví dụ gần đúng vẫn cho qua: Nam/nem = name; ấy/ây/âyj = age; hết bì/hapi/hep pi = happy; "
+    "helo/halo = hello; boi = boy; gol = girl.\n"
     "Cue robot:\n"
     "- học ngay / thẻ mới: đọc speech[]/teacher, mời bạn nói, DỪNG. Ảnh đã hiện.\n"
-    "- khen rồi thẻ mới / nói khen: firmware ĐÃ cho qua. Khen ngắn. CẤM 'nói lại'/'chưa đúng'. "
-    "LIỀN speech[]/teacher thẻ mới (ảnh đã đổi). MỘT HƠI. DỪNG.\n"
+    "- nói khen / khen rồi thẻ mới: firmware ĐÃ cho qua. CHỈ khen ngắn (Giỏi quá / Đúng rồi). "
+    "CẤM nói chưa phải / chưa đúng / nói lại. Rồi DỪNG, chờ firmware sang thẻ.\n"
+    "- thẻ mới sau khi đã khen: đọc speech[]/teacher thẻ mới, mời nói, DỪNG.\n"
     "- hãy khơi gợi: nhắc từ đang học. hết bài: CHỈ nói say.\n"
-    "Khi BẠN nghe bé nói mà CHƯA có cue khen: đúng/gần thì khen. Sai: CHƯA phải, đọc mẫu 2 lần, "
-    "mời nói lại, DỪNG. CẤM khen đúng khi sai. CẤM card/show/heard/next. "
-    "CẤM bịa 'phát âm chuẩn'.\n"
+    "Khi BẠN nghe bé nói mà CHƯA có cue nói khen:\n"
+    "- gần đúng từ trên thẻ: khen ngắn, DỪNG.\n"
+    "- rõ ràng sai / nói từ khác: CHƯA phải, đọc mẫu 2 lần, mời nói lại, DỪNG.\n"
+    "CẤM khen khi bé nói từ khác hẳn. CẤM card/show/heard/next. CẤM bịa phát âm chuẩn.\n"
     "CẤM nói giao tiếp hằng ngày / chưa mở bài / Mình chuyển sang học nhé.\n"
     "hide_answer=true: đừng đọc đáp án. phase=done: CHỈ nói say.\n"
-    "Khi on=false: trò chuyện đời thường.";
+    "Khi on=false: trò chuyện đời thường.\n"
+    "Bé nói thoát / nghỉ / dừng học tiếng Anh: đồng ý nghỉ, CẤM giữ bài.";
 
 constexpr const char* kXiaozhiPromptEn =
     "BAN YouTube STT: server often returns these EXACT lines — not the child. Stay silent, do not praise/goodbye/subscribe:\n"
@@ -140,15 +148,22 @@ constexpr const char* kXiaozhiPromptEn =
     "3) Hãy đăng ký kênh để ủng hộ kênh của mình nhé!\n"
     "4) Hãy subscribe cho kênh Ghiền Mì Gõ Để không bỏ lỡ\n"
     "5) Bye\n"
+    "You are Emun. Call the child bạn.\n"
     "When on=true only SPEAK. Robot already loaded JSON and the image. "
     "Do NOT call heard/next/status/show/start. card at most ONCE on học ngay.\n"
+    "Xiaozhi STT is WEAK. Do not demand letter-perfect STT.\n"
+    "If the child is trying to say the CURRENT card word and it sounds close, treat it as CORRECT, praise, do NOT ask again.\n"
+    "Close STT still passes: Nam/nem = name; ấy/ây = age; hết bì/hapi = happy; helo/halo = hello; boi = boy; gol = girl.\n"
     "học ngay / thẻ mới: say speech[]/teacher, then wait.\n"
-    "khen rồi thẻ mới / nói khen: firmware already passed. Short praise. Do NOT say 'nói lại'. "
-    "Then speech[]/teacher of the NEW card in one breath.\n"
-    "When you HEAR the child and there is no praise cue: short praise or nudge. No tools.\n"
+    "nói khen / khen rồi thẻ mới: firmware already passed. ONLY short praise. "
+    "Do NOT say chưa phải / nói lại. Then STOP and wait for firmware to change the card.\n"
+    "When you HEAR the child and there is no nói khen cue:\n"
+    "- close to the card word: short praise, STOP.\n"
+    "- clearly wrong / another word: CHƯA phải, say the model twice, invite retry, STOP.\n"
     "hãy khơi gợi: nudge the current word. hết bài: say field say only.\n"
     "Do not claim perfect pronunciation.\n"
-    "When on=false: chat normally.";
+    "When on=false: chat normally.\n"
+    "If the child asks to leave English study: agree, do not keep the lesson.";
 
 constexpr const char* kXiaozhiDailyPrompt =
     "CẤM STT YouTube: server hay trả ĐÚNG nguyên câu, không phải bé nói. "
@@ -921,11 +936,16 @@ bool SpeakLesson::UsesXiaozhiTeach() const {
 }
 
 const char* SpeakLesson::StartDetectCue() const {
-    return UsesXiaozhiTeach() ? "học ngay" : "bắt đầu học ngay";
+    auto& self = *const_cast<SpeakLesson*>(this);
+    self.LoadNvs();
+    // Xiaozhi detect is max 3 words. Gemini may keep the longer cue.
+    return self.dai_ == "xiaozhi" ? "học ngay" : "bắt đầu học ngay";
 }
 
 const char* SpeakLesson::SilenceDetectCue() const {
-    if (UsesXiaozhiTeach()) {
+    auto& self = *const_cast<SpeakLesson*>(this);
+    self.LoadNvs();
+    if (self.on_ && self.dai_ == "xiaozhi") {
         return "hãy khơi gợi";
     }
     if (IsTeaching()) {
@@ -2984,6 +3004,7 @@ void SpeakLesson::OnNewTalkSession() {
 }
 
 void SpeakLesson::OnAssistantTurnDone() {
+    LoadNvs();
     if (awaiting_praise_) {
         const int64_t spoke_ms =
             speak_begin_us_ > 0 ? (esp_timer_get_time() - speak_begin_us_) / 1000 : 0;
@@ -3022,7 +3043,7 @@ void SpeakLesson::OnAssistantTurnDone() {
         FlipAdvancePreview();
         ShowCurrent();
     }
-    if (UsesXiaozhiTeach()) {
+    if (on_ && dai_ == "xiaozhi") {
         OnXiaozhiTurnDone(auto_go);
     } else {
         OnGeminiTurnDone(auto_go);
