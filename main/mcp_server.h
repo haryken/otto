@@ -262,7 +262,7 @@ public:
         }
         
         char *json_str = cJSON_PrintUnformatted(json);
-        std::string result(json_str);
+        std::string result = json_str ? json_str : "{}";
         cJSON_free(json_str);
         cJSON_Delete(json);
         

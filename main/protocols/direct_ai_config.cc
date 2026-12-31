@@ -279,6 +279,9 @@ bool DirectAiConfig::ApplyWebJson(const cJSON* root, bool* backend_changed, std:
         auto search = cJSON_GetObjectItem(root, "search");
         if (cJSON_IsBool(search)) {
             nvs.PutBool("search", cJSON_IsTrue(search));
+            // Saving AI settings retries search (user may have enabled billing).
+            nvs.PutBool("gm_skip", false);
+            nvs.PutBool("gk_skip", false);
         }
 
         for (const auto& info : kBackends) {
@@ -291,6 +294,7 @@ bool DirectAiConfig::ApplyWebJson(const cJSON* root, bool* backend_changed, std:
                 std::string value = Trim(key->valuestring);
                 if (!value.empty()) {
                     nvs.PutString(NvsKey(info, "key"), value.substr(0, kMaxKey));
+                    nvs.PutBool(NvsKey(info, "skip"), false);
                 }
             }
             if (cJSON_IsTrue(cJSON_GetObjectItem(item, "clear_key"))) {
@@ -319,4 +323,22 @@ bool DirectAiConfig::ApplyWebJson(const cJSON* root, bool* backend_changed, std:
     g_generation.fetch_add(1);
     ESP_LOGI(TAG, "Saved (backend %s%s)", BackendName(next), *backend_changed ? ", changed" : "");
     return true;
+}
+
+bool DirectAiConfig::SearchSkipped(DirectAiBackend backend) {
+    auto info = Info(backend);
+    if (info == nullptr) {
+        return false;
+    }
+    Settings settings(kNamespace, false);
+    return settings.GetBool(NvsKey(*info, "skip"), false);
+}
+
+void DirectAiConfig::SetSearchSkipped(DirectAiBackend backend, bool skipped) {
+    auto info = Info(backend);
+    if (info == nullptr) {
+        return;
+    }
+    Settings settings(kNamespace, true);
+    settings.SetBool(NvsKey(*info, "skip"), skipped);
 }

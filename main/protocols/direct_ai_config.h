@@ -46,6 +46,10 @@ struct DirectAiConfig {
      * *backend_changed tells the caller a reboot is needed.
      */
     static bool ApplyWebJson(const cJSON* root, bool* backend_changed, std::string* error);
+
+    /** True after Google/Grok refused a session that asked for web search. */
+    static bool SearchSkipped(DirectAiBackend backend);
+    static void SetSearchSkipped(DirectAiBackend backend, bool skipped);
 };
 
 #endif // DIRECT_AI_CONFIG_H

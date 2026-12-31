@@ -57,7 +57,7 @@ static esp_err_t decode_with_new_jpeg(const uint8_t* src, size_t src_len, uint8_
         const size_t rgb_bytes = (size_t)out_info.width * (size_t)out_info.height * 2;
         out_buf = (uint8_t*)heap_caps_aligned_calloc(16, 1, rgb_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (out_buf == NULL) {
-            out_buf = (uint8_t*)heap_caps_aligned_calloc(16, 1, rgb_bytes, MALLOC_CAP_8BIT);
+            ESP_LOGE(TAG, "JPEG RGB needs PSRAM (%u bytes)", (unsigned)rgb_bytes);
         }
     }
     if (out_buf == NULL) {

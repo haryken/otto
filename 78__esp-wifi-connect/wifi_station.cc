@@ -333,9 +333,15 @@ void WifiStation::WifiEventHandler(void* arg, esp_event_base_t event_base, int32
         }
         
         if (this_->reconnect_count_ < MAX_RECONNECT_COUNT) {
-            esp_wifi_connect();
             this_->reconnect_count_++;
             ESP_LOGI(TAG, "Reconnecting %s (attempt %d / %d)", this_->ssid_.c_str(), this_->reconnect_count_, MAX_RECONNECT_COUNT);
+            // Mesh SSIDs have several BSSIDs. Blind reconnect can land on a weak AP.
+            if (!this_->connect_queue_.empty()) {
+                this_->StartConnect();
+            } else {
+                ESP_LOGI(TAG, "Rescan after disconnect to pick strongest AP");
+                esp_wifi_scan_start(nullptr, false);
+            }
             return;
         }
 

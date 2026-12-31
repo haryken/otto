@@ -37,6 +37,8 @@ public:
     /** English target of the card on screen (after Next). */
     std::string CurrentTeachEn() const;
     std::string CurrentTeachScript();
+    /** True when STT already matches the card on screen. */
+    bool HeardCurrentCard(const std::string& text) const;
     /** True: do not open mic / tút until the new card English was spoken. */
     bool HoldMicForIntro() const;
     std::string BaseUrl() const;
@@ -284,6 +286,8 @@ private:
     bool just_auto_advanced_ = false;
     bool skip_turn_done_ = false;
     int64_t skip_turn_done_us_ = 0;
+    bool awaiting_praise_ = false;
+    bool praise_heard_ = false;
     uint8_t xz_status_hits_ = 0;
     int64_t last_xz_status_us_ = 0;
     std::string combo_praise_;

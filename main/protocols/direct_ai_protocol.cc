@@ -29,6 +29,10 @@ constexpr int kMicRate = 16000;
 constexpr int kSilenceMs = 1200;
 constexpr int kSetupTimeoutMs = 10000;
 constexpr int kPlaybackChunkMs = 60;
+// Hold the first PCM so Wi-Fi jitter does not underrun I2S (stutter / crackle).
+constexpr int kPrebufferMs = 180;
+constexpr int kPrebufferWaitMs = 90;
+constexpr int kPlaybackTailMs = 160;
 constexpr int64_t kGateWaitUs = 3000LL * 1000;
 // Closes a forgotten session (billing runs while the socket is open).
 constexpr int64_t kIdleCloseUs = 90LL * 1000 * 1000;
@@ -76,6 +80,11 @@ int64_t NowUs() {
 
 bool IsRealtime(DirectAiBackend backend) {
     return backend == DirectAiBackend::kOpenAI || backend == DirectAiBackend::kGrok;
+}
+
+bool IsGeminiSessionBusy(const std::string& error) {
+    return error.find("1008") != std::string::npos ||
+           error.find("already connected") != std::string::npos;
 }
 
 bool IsBetaModel(const std::string& model) {
@@ -294,19 +303,37 @@ bool DirectAiProtocol::OpenAudioChannel() {
     }
 
     const int idx = static_cast<int>(config_.backend);
-    bool search = config_.search && config_.backend != DirectAiBackend::kOpenAI && !no_search_[idx];
+    if (idx >= 0 && idx < 4) {
+        no_search_[idx] = DirectAiConfig::SearchSkipped(config_.backend);
+    }
+    cached_tool_jsons_.clear();
+    bool search = config_.search && config_.backend != DirectAiBackend::kOpenAI &&
+                  idx >= 0 && idx < 4 && !no_search_[idx];
     std::string error;
     bool ok = Connect(search, &error);
     if (!ok && search) {
-        // Keys without search quota/permission refuse the whole session.
-        ESP_LOGW(TAG, "%s refused the session with web search (%s), retrying without it",
+        // Live quota can be fine; googleSearch on a free key still closes with 1011.
+        ESP_LOGW(TAG, "%s closed the session with web search (%s). Live key can still work; retrying without search",
                  name, error.c_str());
         // Let TLS/WebSocket teardown finish before the next malloc-heavy setup JSON.
-        vTaskDelay(pdMS_TO_TICKS(300));
+        vTaskDelay(pdMS_TO_TICKS(500));
+        search = false;
         ok = Connect(false, &error);
-        if (ok) {
+        if (ok && idx >= 0 && idx < 4) {
             no_search_[idx] = true;
+            DirectAiConfig::SetSearchSkipped(config_.backend, true);
+            ESP_LOGI(TAG, "%s web search skipped until AI settings are saved again", name);
         }
+    }
+    if (!ok && config_.backend == DirectAiBackend::kGemini && IsGeminiSessionBusy(error)) {
+        // WiFi drop leaves the previous Live socket open on Google's side.
+        ESP_LOGW(TAG, "Gemini still holds the previous session (%s); retrying", error.c_str());
+        {
+            std::lock_guard<std::mutex> lock(setup_mutex_);
+            resume_handle_.clear();
+        }
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        ok = Connect(search, &error);
     }
     if (!ok) {
         ESP_LOGE(TAG, "%s session failed: %s", name, error.c_str());
@@ -434,9 +461,16 @@ void DirectAiProtocol::CloseSocket() {
     }
     muted_ = true;
     const uint32_t conn = conn_id_;
-    ws.reset();
-    // Stale server messages carry the old id and are dropped.
+    // Drop callbacks from this socket before the receive task is joined.
     conn_id_++;
+    if (ws->IsConnected()) {
+        ws->Close();
+    }
+    ws.reset();
+    {
+        std::lock_guard<std::mutex> lock(setup_mutex_);
+        resume_handle_.clear();
+    }
     Push(InboxItem{kInboxClosed, conn, ""});
 }
 
@@ -453,10 +487,17 @@ void DirectAiProtocol::OnSocketClosed(uint32_t conn) {
 }
 
 void DirectAiProtocol::NotifyClosed() {
-    Application::GetInstance().PrepareAudioChannelClose();
-    if (on_audio_channel_closed_ != nullptr) {
-        on_audio_channel_closed_();
-    }
+    // ssl_receive must not run Application close/UI work.
+    std::weak_ptr<int> alive = alive_;
+    Application::GetInstance().Schedule([this, alive]() {
+        if (alive.expired()) {
+            return;
+        }
+        Application::GetInstance().PrepareAudioChannelClose();
+        if (on_audio_channel_closed_ != nullptr) {
+            on_audio_channel_closed_();
+        }
+    });
 }
 
 void DirectAiProtocol::CloseAudioChannel(bool send_goodbye) {
@@ -584,7 +625,10 @@ cJSON* DirectAiProtocol::BuildTools(bool gemini) const {
         cJSON_AddItemToArray(list, tool);
     };
 
-    for (const auto& json : McpServer::GetInstance().GetAiToolJsons()) {
+    if (cached_tool_jsons_.empty()) {
+        cached_tool_jsons_ = McpServer::GetInstance().GetAiToolJsons();
+    }
+    for (const auto& json : cached_tool_jsons_) {
         cJSON* tool = cJSON_Parse(json.c_str());
         const char* name = JsonString(tool, "name");
         if (name != nullptr) {
@@ -842,6 +886,10 @@ bool DirectAiProtocol::SendAudio(std::unique_ptr<AudioStreamPacket> packet) {
     if (!ready_) {
         return false;
     }
+    // Speaker audio leaking into the mic makes Gemini hear itself and reply again.
+    if (speaking_ || muted_) {
+        return true;
+    }
     const size_t samples = packet->payload.size() / sizeof(int16_t);
     if (samples == 0) {
         return true;
@@ -910,6 +958,9 @@ void DirectAiProtocol::SendWakeWordDetected(const std::string& wake_word) {
     if (!ready_) {
         return;
     }
+    // Abort leaves muted_ set until the old turn ends. A lesson cue must speak now.
+    muted_ = false;
+    abort_turn_ = false;
     std::string text = wake_word;
     if (text == "bắt đầu học ngay" || text == "học ngay" || text == "sang thẻ tiếp" ||
         text == "thẻ mới") {
@@ -933,9 +984,9 @@ void DirectAiProtocol::SendWakeWordDetected(const std::string& wake_word) {
 #else
         text = "(Hết bài. CHỈ nói field say. Không next, không hỏi xác nhận dài.)";
 #endif
-    } else if (text == "nói feedback" || text == "khen rồi thẻ mới") {
-        text = "(Bạn vừa nói. Khen/khích lệ ngắn như chat thường. CẤM tool. "
-               "CẤM conversation.end. Không tạm biệt. Không dạy thẻ khác.)";
+    } else if (text == "nói feedback" || text == "khen rồi thẻ mới" || text == "nói khen") {
+        text = "(Firmware đã chấm ĐÚNG. Khen ngắn, ví dụ Giỏi quá. CẤM nói lại / chưa đúng / "
+               "chưa khớp. CẤM tool. CẤM conversation.end. Không tạm biệt. Không dạy thẻ khác. DỪNG.)";
     } else if (text == "chưa khớp") {
 #if CONFIG_BOARD_TYPE_OTTO_ROBOT
         const std::string en = SpeakLesson::Get().CurrentTeachEn();
@@ -1104,6 +1155,9 @@ void DirectAiProtocol::Tick() {
     if (gemini_turn_complete_ && pending_.empty() && now > gemini_grace_deadline_) {
         FinishTurn();
     }
+    if (!play_hold_.empty() && !play_started_) {
+        FlushPlayHold(false);
+    }
 }
 
 void DirectAiProtocol::HandleServer(const InboxItem& item) {
@@ -1265,8 +1319,25 @@ void DirectAiProtocol::HandleGemini(const cJSON* root) {
     auto input = cJSON_GetObjectItem(content, "inputTranscription");
     const char* heard = JsonString(input, "text");
     if (heard != nullptr) {
-        user_text_ += heard;
-        OnUserSpeech();
+        // User STT often arrives as the reply audio starts. Dropping it while
+        // speaking_ made a correct word look unheard, so the lesson asked again.
+        const bool teaching =
+#if CONFIG_BOARD_TYPE_OTTO_ROBOT
+            SpeakLesson::Get().IsTeaching() || SpeakLesson::Get().IsDoneAsk();
+#else
+            false;
+#endif
+        if (!speaking_ || teaching) {
+            user_text_ += heard;
+            OnUserSpeech();
+#if CONFIG_BOARD_TYPE_OTTO_ROBOT
+            // Grade as soon as the card word is in the transcript. Waiting for
+            // Gemini to start talking added several seconds before praise.
+            if (teaching && SpeakLesson::Get().HeardCurrentCard(user_text_)) {
+                FlushStt();
+            }
+#endif
+        }
     }
     auto output = cJSON_GetObjectItem(content, "outputTranscription");
     const char* said = JsonString(output, "text");
@@ -1292,14 +1363,33 @@ void DirectAiProtocol::HandleGemini(const cJSON* root) {
         gemini_tool_followup_ = false;
         gemini_turn_complete_ = false;
         FlushStt();
-        PlayAudio(data, strlen(data), RateFromMime(mime, kRealtimeRate));
+        if (!abort_turn_) {
+            PlayAudio(data, strlen(data), RateFromMime(mime, kRealtimeRate));
+        }
     }
     // Server VAD heard the user over the reply; that turn gets no turnComplete.
     if (cJSON_IsTrue(cJSON_GetObjectItem(content, "interrupted"))) {
+        if (stale_turn_end_ && (play_started_ || speaking_ || !play_hold_.empty())) {
+            stale_turn_end_ = false;
+            abort_turn_ = false;
+            return;
+        }
+        stale_turn_end_ = false;
         FinishTurn();
         return;
     }
     if (cJSON_IsTrue(cJSON_GetObjectItem(content, "turnComplete"))) {
+        if (stale_turn_end_) {
+            stale_turn_end_ = false;
+            abort_turn_ = false;
+            if (play_started_ || speaking_ || !play_hold_.empty()) {
+                // Praise for the new cue is already playing. The aborted reply
+                // ending now must not flip the device back to listening.
+                return;
+            }
+            FinishTurn();
+            return;
+        }
         if (!pending_.empty() || gemini_tool_followup_) {
             gemini_turn_complete_ = true;
             gemini_grace_deadline_ = NowUs() + kToolGraceUs;
@@ -1324,6 +1414,10 @@ void DirectAiProtocol::RunTool(const std::string& call_id, const std::string& wi
 
 #if CONFIG_BOARD_TYPE_OTTO_ROBOT
     if (SpeakLesson::Get().IsTeaching()) {
+        if (name == "self.speak.off" || name == "self.speak.daily" ||
+            wire_name == "self.speak.off" || wire_name == "self.speak.daily") {
+            ESP_LOGI(TAG, "Lesson exit tool allowed: %s", name.c_str());
+        } else {
         std::string skip =
             "Đang học. CẤM tool. CẤM kết thúc phiên. Cảm ơn/tạm biệt lúc học không phải hết bài. "
             "Không tạm biệt. Chỉ khích lệ từ đang hiện rồi DỪNG.";
@@ -1336,6 +1430,7 @@ void DirectAiProtocol::RunTool(const std::string& call_id, const std::string& wi
         ESP_LOGW(TAG, "Skip tool during lesson: %s", name.c_str());
         reply_now(skip);
         return;
+        }
     }
     if (SpeakLesson::Get().IsDoneAsk() &&
         (IsConversationEndTool(name) || IsConversationEndTool(wire_name))) {
@@ -1466,8 +1561,17 @@ void DirectAiProtocol::MaybeFinishRealtimeTurn() {
 }
 
 void DirectAiProtocol::HandleAbort() {
-    abort_turn_ = true;
+    stale_turn_end_ = true;
     need_followup_ = false;
+    if (!muted_) {
+        // A lesson cue already unmuted playback. Do not drop the praise audio.
+        abort_turn_ = false;
+        return;
+    }
+    abort_turn_ = true;
+    play_hold_.clear();
+    play_hold_started_us_ = 0;
+    play_started_ = false;
     if (backend_ == DirectAiBackend::kGemini) {
         if (!gemini_in_turn_) {
             FinishTurn();
@@ -1483,18 +1587,23 @@ void DirectAiProtocol::ResetTurn() {
     response_active_ = false;
     need_followup_ = false;
     abort_turn_ = false;
+    stale_turn_end_ = false;
     end_requested_ = false;
     gemini_in_turn_ = false;
     gemini_turn_complete_ = false;
     gemini_tool_followup_ = false;
     user_text_.clear();
     reply_text_.clear();
+    play_hold_.clear();
+    play_hold_started_us_ = 0;
+    play_started_ = false;
     speaking_ = false;
     gate_ = kGateWaiting;
     muted_ = false;
 }
 
 void DirectAiProtocol::FinishTurn() {
+    FlushPlayHold(true);
     FlushTranscripts();
     const bool end = end_requested_;
     pending_.clear();
@@ -1502,23 +1611,27 @@ void DirectAiProtocol::FinishTurn() {
     response_active_ = false;
     need_followup_ = false;
     abort_turn_ = false;
+    stale_turn_end_ = false;
     end_requested_ = false;
     gemini_in_turn_ = false;
     gemini_turn_complete_ = false;
     gemini_tool_followup_ = false;
-    muted_ = false;
 
     if (end) {
         // Let the goodbye play out, then close like the Xiaozhi server does.
-        if (speaking_) {
+        if (speaking_ || play_started_) {
             Application::GetInstance().GetAudioService().WaitForPlaybackQueueEmpty();
         }
+        play_started_ = false;
         speaking_ = false;
+        muted_ = false;
         gate_ = kGateWaiting;
         ESP_LOGI(TAG, "Conversation ended by the user");
         RequestClose();
         return;
     }
+    play_started_ = false;
+    muted_ = false;
     if (speaking_.exchange(false)) {
         EmitTts("stop");
     }
@@ -1551,43 +1664,81 @@ void DirectAiProtocol::PlayAudio(const char* b64, size_t len, int rate) {
         pcm = Resample(down_resampler_, pcm);
     }
 
-    if (!speaking_) {
-        BeginSpeaking();
+    if (play_hold_.empty() && !play_started_) {
+        play_hold_started_us_ = NowUs();
     }
-    if (!WaitGate()) {
+    play_hold_.insert(play_hold_.end(), pcm.begin(), pcm.end());
+    FlushPlayHold(false);
+    last_activity_us_ = NowUs();
+}
+
+void DirectAiProtocol::FlushPlayHold(bool force) {
+    if (muted_ || play_hold_.empty()) {
         return;
     }
-    auto& audio = Application::GetInstance().GetAudioService();
-    const size_t chunk = static_cast<size_t>(codec_rate_) * kPlaybackChunkMs / 1000;
-    for (size_t offset = 0; offset < pcm.size(); offset += chunk) {
-        if (muted_) {
+    if (!play_started_) {
+        const size_t need = static_cast<size_t>(codec_rate_) * kPrebufferMs / 1000;
+        const bool enough = play_hold_.size() >= need;
+        const bool waited = play_hold_started_us_ != 0 &&
+                            NowUs() - play_hold_started_us_ >= kPrebufferWaitMs * 1000LL;
+        if (!force && !enough && !waited) {
             return;
         }
-        const size_t n = std::min(chunk, pcm.size() - offset);
-        audio.EnqueuePlaybackPcm(std::vector<int16_t>(pcm.begin() + offset, pcm.begin() + offset + n));
+        BeginSpeaking();
+        if (!WaitGate()) {
+            play_hold_.clear();
+            play_hold_started_us_ = 0;
+            return;
+        }
+        play_started_ = true;
     }
-    last_activity_us_ = NowUs();
+
+    auto& audio = Application::GetInstance().GetAudioService();
+    const size_t chunk = static_cast<size_t>(codec_rate_) * kPlaybackChunkMs / 1000;
+    size_t offset = 0;
+    while (offset < play_hold_.size()) {
+        if (muted_) {
+            play_hold_.clear();
+            play_hold_started_us_ = 0;
+            return;
+        }
+        const size_t n = std::min(chunk, play_hold_.size() - offset);
+        audio.EnqueuePlaybackPcm(std::vector<int16_t>(play_hold_.begin() + offset,
+                                                      play_hold_.begin() + offset + n));
+        offset += n;
+    }
+    play_hold_.clear();
+    play_hold_started_us_ = 0;
 }
 
 void DirectAiProtocol::BeginSpeaking() {
     speaking_ = true;
+    if (backend_ == DirectAiBackend::kGemini && ready_) {
+        // Tell Gemini the user stream ended so speaker echo is not treated as a new turn.
+        Send("{\"realtimeInput\":{\"audioStreamEnd\":true}}");
+    }
     if (Application::GetInstance().GetDeviceState() == kDeviceStateSpeaking) {
         gate_ = kGateOpen;
         return;
     }
-    gate_ = kGateOpen;
+    gate_ = kGateWaiting;
     EmitTts("start");
 }
 
 bool DirectAiProtocol::WaitGate() {
     const int64_t start = NowUs();
-    while (gate_ == kGateWaiting) {
+    while (gate_ != kGateOpen) {
         if (muted_) {
             return false;
         }
+        if (Application::GetInstance().GetDeviceState() == kDeviceStateSpeaking || speaking_) {
+            gate_ = kGateOpen;
+            break;
+        }
         if (NowUs() - start > kGateWaitUs) {
-            ESP_LOGW(TAG, "Device did not enter the speaking state, dropping audio");
-            gate_ = kGateFailed;
+            // JPEG / main-task work can delay Speaking. Keep playing; mic is already muted.
+            ESP_LOGW(TAG, "Speaking state late, playing audio anyway");
+            gate_ = kGateOpen;
             break;
         }
         vTaskDelay(pdMS_TO_TICKS(10));

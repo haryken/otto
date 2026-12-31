@@ -75,6 +75,7 @@ private:
     std::atomic<DirectAiBackend> backend_{DirectAiBackend::kOff};
     std::atomic<uint32_t> config_generation_{0};
     bool no_search_[4] = {false, false, false, false};
+    mutable std::vector<std::string> cached_tool_jsons_;
     std::unique_ptr<WebSocket> ws_;  // replaced on the main task only
     std::mutex ws_mutex_;            // guards ws_ for senders on other tasks
     std::atomic<uint32_t> conn_id_{0};
@@ -107,12 +108,16 @@ private:
     int codec_rate_ = 16000;
     esp_ae_rate_cvt_handle_t down_resampler_ = nullptr;
     int down_rate_ = 0;
+    std::vector<int16_t> play_hold_;
+    int64_t play_hold_started_us_ = 0;
+    bool play_started_ = false;
     std::map<int, PendingCall> pending_;
     std::vector<ToolResult> gemini_results_;
     int next_rpc_id_ = 1000000;
     bool response_active_ = false;
     bool need_followup_ = false;
     bool abort_turn_ = false;
+    bool stale_turn_end_ = false;
     bool end_requested_ = false;
     bool gemini_in_turn_ = false;
     bool gemini_turn_complete_ = false;
@@ -157,6 +162,7 @@ private:
     void MaybeFinishRealtimeTurn();
     void FinishTurn();
     void PlayAudio(const char* b64, size_t len, int rate);
+    void FlushPlayHold(bool force);
     void BeginSpeaking();
     bool WaitGate();
     void OnUserSpeech();

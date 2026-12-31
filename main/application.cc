@@ -15,6 +15,7 @@
 #if CONFIG_BOARD_TYPE_OTTO_ROBOT
 #include "speak_lesson.h"
 #include "otto_music_player.h"
+#include <wifi_manager.h>
 #endif
 
 #include <cstring>
@@ -254,6 +255,9 @@ void Application::Run() {
 
         if (bits & MAIN_EVENT_SEND_AUDIO) {
             while (auto packet = audio_service_.PopPacketFromSendQueue()) {
+                if (GetDeviceState() == kDeviceStateSpeaking) {
+                    continue;
+                }
                 if (protocol_ && !protocol_->SendAudio(std::move(packet))) {
                     break;
                 }
@@ -318,7 +322,17 @@ void Application::HandleNetworkConnectedEvent() {
             app->activation_task_handle_ = nullptr;
             vTaskDelete(NULL);
         }, "activation", 4096 * 2, this, 2, &activation_task_handle_);
+        return;
     }
+
+#if CONFIG_BOARD_TYPE_OTTO_ROBOT
+    if (SpeakLesson::Get().IsTeaching() && protocol_ && !protocol_->IsAudioChannelOpened() &&
+        state != kDeviceStateConnecting) {
+        ESP_LOGW(TAG, "WiFi back during lesson, reopen teaching");
+        teach_ws_retries_ = 0;
+        ReopenTeachingChannel();
+    }
+#endif
 }
 
 void Application::HandleNetworkDisconnectedEvent() {
@@ -327,7 +341,12 @@ void Application::HandleNetworkDisconnectedEvent() {
     if (state == kDeviceStateConnecting || state == kDeviceStateListening || state == kDeviceStateSpeaking) {
         ESP_LOGI(TAG, "Closing audio channel due to network disconnection");
         PrepareAudioChannelClose();
-        protocol_->CloseAudioChannel();
+        if (protocol_) {
+            protocol_->CloseAudioChannel();
+        }
+        // Xiaozhi websocket reset does not always deliver channel-closed.
+        // Stay idle so Hi Jason can open a new session after WiFi returns.
+        SetDeviceState(kDeviceStateIdle);
     }
 
     // Update the status bar immediately to show the network state
@@ -605,7 +624,8 @@ void Application::InitializeProtocol(bool prefer_websocket) {
                 return;
             }
 #if CONFIG_BOARD_TYPE_OTTO_ROBOT
-            if (SpeakLesson::Get().IsTeaching() && teach_ws_retries_ < 2) {
+            if (SpeakLesson::Get().IsTeaching() && teach_ws_retries_ < 2 &&
+                WifiManager::GetInstance().IsConnected()) {
                 teach_ws_retries_++;
                 ESP_LOGW(TAG, "WS closed during lesson, reopen %u/2",
                          static_cast<unsigned>(teach_ws_retries_));
@@ -910,6 +930,11 @@ void Application::ReopenTeachingChannel() {
             return;
         }
         SetDeviceState(kDeviceStateConnecting);
+        if (!WifiManager::GetInstance().IsConnected()) {
+            ESP_LOGW(TAG, "Reopen teaching: WiFi still down");
+            SetDeviceState(kDeviceStateIdle);
+            return;
+        }
         if (!protocol_->IsAudioChannelOpened()) {
             if (!protocol_->OpenAudioChannel()) {
                 ESP_LOGE(TAG, "Reopen teaching: OpenAudioChannel failed");
@@ -988,7 +1013,9 @@ void Application::HandleWakeWordDetectedEvent() {
     auto wake_word = audio_service_.GetLastWakeWord();
     ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
 
-    if (state == kDeviceStateIdle) {
+    const bool channel_dead = !protocol_->IsAudioChannelOpened();
+    if (state == kDeviceStateIdle ||
+        ((state == kDeviceStateListening || state == kDeviceStateSpeaking) && channel_dead)) {
         // Ack first: tút + wake WiFi out of modem-sleep. Encode used to run while
         // WiFi was still LOW_POWER, so MQTT hello waited ~0.5–1s before any sound.
         suppress_listening_chime_ = true;
@@ -1047,6 +1074,7 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
         return;
     }
 
+    bool teach_cue_sent = false;
     if (!protocol_->IsAudioChannelOpened()) {
         if (!protocol_->OpenAudioChannel()) {
             audio_service_.EnableWakeWordDetection(true);
@@ -1057,9 +1085,13 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
         teach_ws_retries_ = 0;
         if (SpeakLesson::Get().IsTeaching() && !SpeakLesson::Get().UsesXiaozhiTeach()) {
             protocol_->SendWakeWordDetected(SpeakLesson::Get().StartDetectCue());
+            teach_cue_sent = true;
         }
 #endif
     }
+#if CONFIG_BOARD_TYPE_OTTO_ROBOT
+    suppress_channel_closed_idle_ = false;
+#endif
 
     ESP_LOGI(TAG, "Wake word detected: %s", wake_word.c_str());
 #if CONFIG_SEND_WAKE_WORD_DATA
@@ -1078,12 +1110,15 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
         detect_text = "xin chào";
     }
 #if CONFIG_BOARD_TYPE_OTTO_ROBOT
-    // Xiaozhi reject long detect text. One short cue only — do not also send "xin chào".
-    if (SpeakLesson::Get().UsesXiaozhiTeach()) {
+    // Teaching already has the card script. A second "xin chào" steals the turn and
+    // can leave the mic closed after the intro.
+    if (SpeakLesson::Get().IsTeaching()) {
         detect_text = SpeakLesson::Get().StartDetectCue();
     }
 #endif
-    protocol_->SendWakeWordDetected(detect_text);
+    if (!teach_cue_sent) {
+        protocol_->SendWakeWordDetected(detect_text);
+    }
     SetListeningMode(GetDefaultListeningMode());
 #else
     SetListeningMode(GetDefaultListeningMode());

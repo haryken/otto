@@ -280,6 +280,20 @@ std::string FoldLoose(const std::string& s) {
     return out;
 }
 
+bool WantsLeaveLesson(const std::string& text) {
+    const std::string f = FoldLoose(text);
+    auto has = [&](const char* needle) {
+        return ContainsWord(text, needle) || f.find(needle) != std::string::npos;
+    };
+    return has("thoát") || has("thoat") || has("không học") || has("khong hoc") ||
+           has("dừng học") || has("dung hoc") || has("nghỉ học") || has("nghi hoc") ||
+           has("thôi học") || has("thoi hoc") || has("kết thúc học") || has("ket thuc hoc") ||
+           has("thoát học") || has("thoat hoc") || has("chế độ học") || has("che do hoc") ||
+           has("về giao tiếp") || has("ve giao tiep") || has("giao tiếp") || has("giao tiep") ||
+           has("nói chuyện bình thường") || has("noi chuyen binh thuong") ||
+           has("stop learning") || has("exit lesson");
+}
+
 bool IsShortBye(const std::string& folded) {
     return folded == "bye" || folded == "bye bye" || folded == "good bye" ||
            folded == "goodbye";
@@ -311,10 +325,12 @@ constexpr const char* kDirectPrompt =
     "CHẾ ĐỘ HỌC nói A1. Xưng mình, gọi bạn. Robot đã kéo JSON + ảnh. CẤM mọi self.speak.* "
     "(card/show/heard/next/status/start). Firmware tự chấm STT và hiện ảnh.\n"
     "Cue có nguyên văn trong ngoặc kép: đọc HẾT một hơi, đúng từ thẻ, CẤM bịa từ khác, mời nói, DỪNG.\n"
-    "Khi BẠN nghe bé nói (như chat thường): khen / khích lệ ngắn ngay. CẤM tool. "
+    "Khi BẠN nghe bé nói: chờ firmware chấm. Đúng thì khen. CẤM bảo nói lại khi bé đã nói đúng. "
+    "CẤM tool, trừ khi bạn bảo thoát học / nghỉ / về giao tiếp: gọi self.speak.off. "
     "CẤM self.conversation.end. Cảm ơn / tạm biệt lúc học không phải hết bài, đừng tạm biệt. "
     "CẤM bịa phát âm chuẩn. Không tuyên bố phát âm hoàn hảo.\n"
-    "chưa khớp: CẤM nói đúng rồi / phát âm chuẩn. Đọc mẫu từ đang hiện, mời nói lại. "
+    "nói khen: firmware ĐÃ cho qua. Khen ngắn. CẤM nói lại. Ảnh thẻ hiện tại giữ đến khi khen xong.\n"
+    "chưa khớp: CẤM nói đúng rồi / phát âm chuẩn. Đọc mẫu từ đang hiện, mời nói lại. Ở lại thẻ này. "
     "hãy khơi gợi / nhắc học viên nói: nhắc từ đang học. "
     "hết bài: đọc say, hỏi học tiếp hay nghỉ. CẤM self.otto.next_unit (đó là World Edu).\n"
     "CẤM đọc answer_en khi hide_answer=true. hide_answer=true: đừng đọc đáp án.\n";
@@ -981,6 +997,17 @@ bool SpeakLesson::HoldMicForIntro() const {
     return on_ && !done_ask_ && just_auto_advanced_ && !card_intro_heard_;
 }
 
+bool SpeakLesson::HeardCurrentCard(const std::string& text) const {
+    if (text.empty()) {
+        return false;
+    }
+    const std::string expect = CurrentTeachEn();
+    if (expect.empty()) {
+        return false;
+    }
+    return SpeakProgress::ClassifyMatch(text, expect) != SpeakProgress::kMatchNone;
+}
+
 std::string SpeakLesson::CurrentTeachEn() const {
     auto& self = *const_cast<SpeakLesson*>(this);
     self.LoadNvs();
@@ -1331,6 +1358,7 @@ std::string SpeakLesson::GoDaily(const std::string& backend) {
             return "{\"success\":false,\"error\":\"Chưa nhập API key Gemini cho giao tiếp hằng ngày\"}";
         }
     }
+    const bool leaving_lesson = on_ || done_ask_;
     const bool already = style_new_ && new_slot_ == 1 && !on_;
     style_new_ = true;
     new_slot_ = 1;
@@ -1356,6 +1384,11 @@ std::string SpeakLesson::GoDaily(const std::string& backend) {
         display->SetPreviewImage(nullptr);
     }
     ESP_LOGI(TAG, "Daily chat Device-Id=%s backend=%s", dmac_.c_str(), ddai_.c_str());
+    if (leaving_lesson) {
+        ESP_LOGI(TAG, "Leave lesson: reconnect daily chat");
+        SwitchIdentity();
+        return StatusJson();
+    }
     if (ddai_ != "xiaozhi" && InLiveVoiceSession()) {
         const auto want = DirectAiConfig::LoadBackend();
         const auto have = DirectAiConfig::RunningBackend();
@@ -1639,7 +1672,18 @@ std::vector<std::string> SpeakLesson::TeachSttLanguageCodes() const {
     if (self.dai_ == "xiaozhi") {
         return {};
     }
-    return SplitTeachSttCodes(self.stt_codes_);
+    std::vector<std::string> codes = SplitTeachSttCodes(self.stt_codes_);
+    bool has_vi = false;
+    for (const auto& code : codes) {
+        if (code == "vi" || code == "vi-VN") {
+            has_vi = true;
+            break;
+        }
+    }
+    if (!has_vi) {
+        codes.push_back("vi-VN");
+    }
+    return codes;
 }
 
 std::vector<std::string> SpeakLesson::TeachSttVocabulary() const {
@@ -2179,6 +2223,8 @@ std::string SpeakLesson::Start(const std::string& level, const std::string& unit
     feedback_spoken_ = false;
     advance_after_feedback_ = false;
     just_auto_advanced_ = false;
+    awaiting_praise_ = false;
+    praise_heard_ = false;
     needs_review_act_ = false;
     items_correct_ = 0;
     items_wrong_ = 0;
@@ -2201,7 +2247,16 @@ std::string SpeakLesson::Start(const std::string& level, const std::string& unit
     }
     if (from_ui) {
         CourseLoadGuard loading(true);
+        auto reopen_if_parked = [live]() {
+            if (!live) {
+                return;
+            }
+            Application::GetInstance().Schedule([]() {
+                Application::GetInstance().WakeWordInvoke("Hi,Jason");
+            });
+        };
         if (!EnsureUnitLoaded()) {
+            reopen_if_parked();
             return "{\"success\":false,\"error\":\"Khong tai JSON. Thu may LAN :8765 hoac https://emun.pages.dev.\"}";
         }
         EnsureActivitiesLoaded();
@@ -2212,11 +2267,13 @@ std::string SpeakLesson::Start(const std::string& level, const std::string& unit
         }
         if (!activity_id_.empty()) {
             if (!EnsureActivitiesLoaded()) {
+                reopen_if_parked();
                 return "{\"success\":false,\"error\":\"Khong tai activities.json. Thu LAN :8765 hoac Pages.\"}";
             }
             BuildPlaylist();
             if (activity_type_ == "unit_review" && !ReviewUnlocked()) {
                 activity_locked_ = true;
+                reopen_if_parked();
                 return "{\"success\":false,\"error\":\"Chua xong bai bat buoc de mo kiem tra cuoi.\",\"locked\":true}";
             }
         }
@@ -2473,6 +2530,9 @@ std::string SpeakLesson::Next(bool force_skip, bool show_now) {
     card_intro_heard_ = false;
     intro_recue_ = 0;
     skip_turn_done_ = false;
+    awaiting_praise_ = false;
+    praise_heard_ = false;
+    speak_begin_us_ = 0;
     xz_status_hits_ = 0;
     last_xz_status_us_ = 0;
     on_ = true;
@@ -2719,11 +2779,8 @@ bool SpeakLesson::ShowImageOnce(const std::string& url) {
     }
 
     auto alloc_jpeg = [](size_t n) -> char* {
-        char* p = static_cast<char*>(heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-        if (p == nullptr) {
-            p = static_cast<char*>(heap_caps_malloc(n, MALLOC_CAP_8BIT));
-        }
-        return p;
+        // Keep card JPEGs in PSRAM. Internal SRAM is ~30 KB during a live lesson.
+        return static_cast<char*>(heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     };
 
     char* data = nullptr;
@@ -2903,6 +2960,8 @@ void SpeakLesson::OnNewTalkSession() {
     intro_ready_ = false;
     skip_turn_done_ = false;
     skip_turn_done_us_ = 0;
+    awaiting_praise_ = false;
+    praise_heard_ = false;
     xz_status_hits_ = 0;
     last_xz_status_us_ = 0;
     combo_praise_.clear();
@@ -2925,6 +2984,18 @@ void SpeakLesson::OnNewTalkSession() {
 }
 
 void SpeakLesson::OnAssistantTurnDone() {
+    if (awaiting_praise_) {
+        const int64_t spoke_ms =
+            speak_begin_us_ > 0 ? (esp_timer_get_time() - speak_begin_us_) / 1000 : 0;
+        if (!praise_heard_ && spoke_ms < 600) {
+            ESP_LOGI(TAG, "Turn done ignored: praise not spoken yet (%d ms)",
+                     static_cast<int>(spoke_ms));
+            return;
+        }
+        awaiting_praise_ = false;
+        praise_heard_ = true;
+        ESP_LOGI(TAG, "Praise finished, next card may start");
+    }
     if (skip_turn_done_) {
         skip_turn_done_ = false;
         const int64_t age = esp_timer_get_time() - skip_turn_done_us_;
@@ -3012,13 +3083,19 @@ void SpeakLesson::OnGeminiTurnDone(bool auto_go) {
         return;
     }
     if (on_ && just_auto_advanced_ && !feedback_pending_) {
+        const int64_t spoke_ms =
+            speak_begin_us_ > 0 ? (esp_timer_get_time() - speak_begin_us_) / 1000 : 0;
+        if (!card_intro_heard_ && spoke_ms >= 2000) {
+            card_intro_heard_ = true;
+            ESP_LOGI(TAG, "Gemini intro audio played (%d ms), open mic", static_cast<int>(spoke_ms));
+        }
         if (!card_intro_heard_ && intro_recue_ < 2 && IsTeaching()) {
             intro_recue_++;
             skip_turn_done_ = true;
             skip_turn_done_us_ = esp_timer_get_time();
             ESP_LOGI(TAG, "Gemini card not spoken yet, cue lại (%u) expect=%s",
                      static_cast<unsigned>(intro_recue_), CurrentTeachEn().c_str());
-            Application::GetInstance().SendDirectCue("sang thẻ tiếp");
+            Application::GetInstance().SendDirectCue("nhắc học viên nói");
             return;
         }
         just_auto_advanced_ = false;
@@ -3042,6 +3119,9 @@ void SpeakLesson::OnSpeakBegin() {
 void SpeakLesson::OnTtsText(const std::string& text) {
     if (!on_ || text.empty() || done_ask_) {
         return;
+    }
+    if (awaiting_praise_) {
+        praise_heard_ = true;
     }
     const std::string expect = CurrentTeachEn();
     if (just_auto_advanced_ && !expect.empty() && ContainsEnglish(text, expect)) {
@@ -3108,6 +3188,7 @@ void SpeakLesson::ContinueAfterFeedback() {
     Next(true, true);
     pending_show_ = false;
     just_auto_advanced_ = true;
+    speak_begin_us_ = 0;
 }
 
 void SpeakLesson::HandleDoneChoice(const std::string& text) {
@@ -3159,6 +3240,12 @@ void SpeakLesson::OnSttText(const std::string& text) {
         HandleDoneChoice(text);
         return;
     }
+    if (WantsLeaveLesson(text)) {
+        ESP_LOGI(TAG, "Leave lesson by voice: %s", text.c_str());
+        Application::GetInstance().AbortSpeaking(kAbortReasonNone);
+        Stop();
+        return;
+    }
     if (IsFirmwareCue(text)) {
         ESP_LOGI(TAG, "STT ignored: firmware cue (%s)", text.c_str());
         return;
@@ -3181,9 +3268,23 @@ void SpeakLesson::OnSttText(const std::string& text) {
         activity_type_ != "ask_answer" && activity_type_ != "complete_sentence") {
         return;
     }
+    if (Application::GetInstance().GetDeviceState() == kDeviceStateSpeaking) {
+        const auto kind = SpeakProgress::ClassifyMatch(text, CurrentTeachEn());
+        if (kind == SpeakProgress::kMatchNone) {
+            ESP_LOGI(TAG, "STT ignored while speaking, not the card word (%s)", text.c_str());
+            return;
+        }
+        ESP_LOGI(TAG, "STT while speaking matches card (%s)", text.c_str());
+    }
     if (just_auto_advanced_) {
-        ESP_LOGI(TAG, "STT ignored: waiting for new card intro (%s)", text.c_str());
-        return;
+        const auto kind = SpeakProgress::ClassifyMatch(text, CurrentTeachEn());
+        if (kind == SpeakProgress::kMatchNone) {
+            ESP_LOGI(TAG, "STT ignored: waiting for new card intro (%s)", text.c_str());
+            return;
+        }
+        ESP_LOGI(TAG, "STT during intro matches card (%s)", text.c_str());
+        just_auto_advanced_ = false;
+        card_intro_heard_ = true;
     }
     if (item_ok_ || last_correct_ || advance_after_feedback_) {
         ESP_LOGI(TAG, "STT ignored: already passed (%s)", text.c_str());
@@ -3252,10 +3353,16 @@ void SpeakLesson::KickXiaozhiAfterGrade(bool go_next) {
 
 void SpeakLesson::KickGeminiAfterGrade(bool go_next) {
     if (go_next && !just_auto_advanced_) {
-        ESP_LOGI(TAG, "Gemini kick: praise from hearing, next card after that turn");
+        ESP_LOGI(TAG, "Gemini kick: praise on this card, next only after praise");
         just_auto_advanced_ = true;
         card_intro_heard_ = false;
-        pending_show_ = true;
+        pending_show_ = false;
+        awaiting_praise_ = true;
+        praise_heard_ = false;
+        speak_begin_us_ = 0;
+        // Cut a "nói lại" reply so that turn cannot count as praise and flip the card.
+        Application::GetInstance().AbortSpeaking(kAbortReasonNone);
+        Application::GetInstance().SendDirectCue("nói khen");
         return;
     }
     if (!go_next) {
@@ -4220,16 +4327,23 @@ std::string SpeakLesson::Evaluate(const std::string& text, const std::string& ve
                                   const std::string& source) {
     LoadNvs();
     if (just_auto_advanced_ && !item_ok_) {
-        ESP_LOGI(TAG, "Evaluate ignored: waiting for new card intro");
-        cJSON* hold = cJSON_CreateObject();
-        cJSON_AddStringToObject(hold, "next_action", "wait");
-        cJSON_AddBoolToObject(hold, "wait_for_speech", false);
-        cJSON_AddStringToObject(hold, "verdict", "hold");
-        char* printed = cJSON_PrintUnformatted(hold);
-        std::string result = printed ? printed : "{}";
-        cJSON_free(printed);
-        cJSON_Delete(hold);
-        return result;
+        const std::string expect_now = CurrentTeachEn();
+        const auto early = SpeakProgress::ClassifyMatch(text, expect_now);
+        if (early == SpeakProgress::kMatchNone) {
+            ESP_LOGI(TAG, "Evaluate ignored: waiting for new card intro");
+            cJSON* hold = cJSON_CreateObject();
+            cJSON_AddStringToObject(hold, "next_action", "wait");
+            cJSON_AddBoolToObject(hold, "wait_for_speech", false);
+            cJSON_AddStringToObject(hold, "verdict", "hold");
+            char* printed = cJSON_PrintUnformatted(hold);
+            std::string result = printed ? printed : "{}";
+            cJSON_free(printed);
+            cJSON_Delete(hold);
+            return result;
+        }
+        ESP_LOGI(TAG, "Evaluate during intro: heard the card word");
+        just_auto_advanced_ = false;
+        card_intro_heard_ = true;
     }
     if (item_ok_ && (last_correct_ || advance_after_feedback_)) {
         ESP_LOGI(TAG, "Evaluate ignored: already passed this card");

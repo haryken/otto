@@ -77,7 +77,17 @@ bool WebsocketProtocol::IsAudioChannelOpened() const {
 
 void WebsocketProtocol::CloseAudioChannel(bool send_goodbye) {
     (void)send_goodbye;  // Websocket doesn't need to send goodbye message
+    if (websocket_ == nullptr) {
+        return;
+    }
+    // Destructor disconnects TCP without firing OnDisconnected, so notify here
+    // only if the socket still looked open. SSL drop already notified.
+    const bool was_open = websocket_->IsConnected();
     websocket_.reset();
+    ESP_LOGI(TAG, "Websocket closed");
+    if (was_open && on_audio_channel_closed_ != nullptr) {
+        on_audio_channel_closed_();
+    }
 }
 
 bool WebsocketProtocol::OpenAudioChannel() {
